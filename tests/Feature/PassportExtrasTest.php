@@ -199,6 +199,12 @@ class PassportExtrasTest extends TestCase
             ->assertSee('id="pending-scan"', false);
 
         $this->assertFileExists(public_path('sw.js'));
+
+        // The worker itself stores the offline page, so a failed file fetch on the
+        // page can never leave the scan page unreachable offline.
+        $worker = (string) file_get_contents(public_path('sw.js'));
+        $this->assertStringContainsString('offline/scan', $worker);
+        $this->assertStringContainsString('caches.open(SHELL)', $worker);
     }
 
     /* Backups */

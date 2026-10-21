@@ -71,6 +71,8 @@ Route::middleware('auth')->group(function () use ($can) {
         Route::middleware($can(P::ManageBackups))->prefix('backups')->name('backups.')->group(function () {
             Route::get('/', [Admin\BackupController::class, 'index'])->name('index');
             Route::post('/', [Admin\BackupController::class, 'store'])->name('store');
+            Route::get('/restore', [Admin\BackupController::class, 'restoreForm'])->name('restore');
+            Route::post('/restore', [Admin\BackupController::class, 'restore'])->name('restore.store');
             Route::get('{backup}/download', [Admin\BackupController::class, 'download'])->name('download');
             Route::delete('{backup}', [Admin\BackupController::class, 'destroy'])->name('destroy');
         });
@@ -129,6 +131,8 @@ Route::middleware('auth')->group(function () use ($can) {
     Route::middleware($can(P::ManageReminders))->group(function () {
         Route::get('patients/{patient}/reminders/create', [Clinical\ReminderController::class, 'create'])->name('reminders.create');
         Route::post('patients/{patient}/reminders', [Clinical\ReminderController::class, 'store'])->name('reminders.store');
+        Route::get('reminders/{reminder}/edit', [Clinical\ReminderController::class, 'edit'])->name('reminders.edit');
+        Route::put('reminders/{reminder}', [Clinical\ReminderController::class, 'update'])->name('reminders.update');
         Route::patch('reminders/{reminder}/stop', [Clinical\ReminderController::class, 'stop'])->name('reminders.stop');
     });
 
