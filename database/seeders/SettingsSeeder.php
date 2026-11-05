@@ -29,6 +29,7 @@ class SettingsSeeder extends Seeder
             ['phone_country_code', '265', 'Country calling code for phone numbers', 'notifications', 'text', null],
             ['backup_enabled', '1', 'Make a backup every day', 'backups', 'boolean', null],
             ['backup_retention_days', '30', 'Days to keep backups', 'backups', 'number', null],
+            ['backup_time', '02:00', 'Backup time (24-hour format)', 'backups', 'text', 'e.g. 02:00 or 20:52 for 8:52 PM'],
             ['facility_types', "Central Hospital\nDistrict Hospital\nCommunity Hospital\nHealth Centre\nClinic\nDispensary", 'Facility types', 'lists', 'list', null],
             ['ownership_types', "Government\nChristian Health Association of Malawi\nPrivate\nNon governmental organisation", 'Ownership types', 'lists', 'list', null],
             ['relationship_types', "Mother\nFather\nSpouse\nSon\nDaughter\nBrother\nSister\nGuardian\nFriend\nOther", 'Emergency contact relationships', 'lists', 'list', null],

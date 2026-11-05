@@ -20,6 +20,9 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use Tests\TestCase;
+use Carbon\Carbon;
+use Mockery;
+use RuntimeException;
 
 /**
  * Holder access log, printable summary, vaccination certificate, reminder
@@ -74,8 +77,6 @@ class PassportExtrasTest extends TestCase
     {
         $child = $this->holder()->patient->children()->first();
 
-        // The passport number is masked, so it cannot be read off the screen
-        // or off the printout by someone standing nearby.
         $this->actingAs($this->holder())->get(route('portal.summary', ['patient' => $child->id]))
             ->assertOk()
             ->assertSee($child->masked_passport_number)
@@ -185,8 +186,6 @@ class PassportExtrasTest extends TestCase
 
         app(ReminderService::class)->sendDue();
 
-        // The delivery with no batch (a none- marker) is saved even on strict MySQL,
-        // so staff can see that this holder was skipped.
         $delivery = ReminderDelivery::query()->where('reminder_id', $reminder->id)->firstOrFail();
         $this->assertSame('skipped', $delivery->status);
         $this->assertStringStartsWith('none-', $delivery->batch);
@@ -205,8 +204,6 @@ class PassportExtrasTest extends TestCase
 
         $this->assertFileExists(public_path('sw.js'));
 
-        // The worker itself stores the offline page, so a failed file fetch on the
-        // page can never leave the scan page unreachable offline.
         $worker = (string) file_get_contents(public_path('sw.js'));
         $this->assertStringContainsString('offline/scan', $worker);
         $this->assertStringContainsString('caches.open(SHELL)', $worker);
@@ -231,7 +228,6 @@ class PassportExtrasTest extends TestCase
 
         foreach (array_diff(Schema::getTableListing($schema, false), $skip) as $table) {
             $rows = DB::table($table)->get()->map(fn ($row) => (array) $row)->all();
-            // Pivot tables have no id, so the rows are sorted by their full content.
             usort($rows, fn ($a, $b) => strcmp(json_encode($a), json_encode($b)));
             $snapshot[$table] = $rows;
         }
@@ -250,7 +246,6 @@ class PassportExtrasTest extends TestCase
         $this->assertTrue($backup->isCompleted());
         Storage::disk('local')->assertExists('backups/'.$backup->filename);
 
-        // The file never contains readable patient data.
         $contents = Storage::disk('local')->get('backups/'.$backup->filename);
         $this->assertStringNotContainsString('Grace', $contents);
         $this->assertStringNotContainsString('KT7Y4M21', $contents);
@@ -278,8 +273,6 @@ class PassportExtrasTest extends TestCase
     {
         $this->fakeStorage();
         $service = app(BackupService::class);
-        // The backup is written before the administrator is notified, so the
-        // notification it creates afterwards is not part of the copy.
         $expected = $this->tablesSnapshot();
         $backup = $service->run('manual', $this->admin());
 
@@ -320,7 +313,7 @@ class PassportExtrasTest extends TestCase
 
         $old = collect(range(1, 5))->map(function ($i) use ($service) {
             $backup = $service->run('scheduled');
-            $backup->forceFill(['created_at' => now()->subDays(20 + $i)])->save();
+            $backup->forceFill(['created_at' => now()->subDays(20 + $i), 'scheduled_for' => now()->tz('Africa/Blantyre')->subDays(20 + $i)->format('Y-m-d')])->save();
 
             return $backup;
         });
@@ -330,5 +323,45 @@ class PassportExtrasTest extends TestCase
         $this->assertTrue(Backup::query()->whereKey($fresh->id)->exists());
         $this->assertLessThan(6, Backup::query()->count());
         $this->assertGreaterThanOrEqual(3, Backup::query()->where('status', 'completed')->count());
+    }
+
+    public function test_previous_failed_backup_prevents_same_day_retry(): void
+    {
+        config(['health_passport.cron_secret' => 'test-cron-secret']);
+
+        $admin = $this->admin();
+
+        $existing = Backup::query()
+            ->where('scheduled_for', now()->tz('Africa/Blantyre')->format('Y-m-d'))
+            ->where('status', Backup::FAILED)
+            ->first();
+
+        if (! $existing) {
+            $existing = Backup::create([
+                'status' => Backup::FAILED,
+                'trigger' => 'scheduled',
+                'scheduled_for' => now()->tz('Africa/Blantyre')->format('Y-m-d'),
+                'error' => 'Test backup failure for duplicate-key handling',
+            ]);
+        }
+
+        $response = $this->withHeader('Authorization', 'Bearer test-cron-secret')
+            ->actingAs($admin)
+            ->postJson('/api/cron/backup');
+
+        $response->assertStatus(200);
+        $response->assertJson(['ok' => true, 'results' => ['status' => 'previous_attempt_failed']]);
+
+        $this->assertEquals(1, Backup::query()->count(), 'No new backup should be created');
+
+        $this->assertNotNull($existing->fresh()->scheduled_for, 'scheduled_for must be retained');
+
+        $existing->delete();
+    }
+
+    protected function tearDown(): void
+    {
+        Carbon::setTestNow();
+        parent::tearDown();
     }
 }

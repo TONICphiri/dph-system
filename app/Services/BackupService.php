@@ -39,7 +39,17 @@ class BackupService
         $filename = 'dhp-'.now()->format('Ymd-His').'.dhpbak';
         $path = "{$directory}/{$filename}";
 
-        $backup = Backup::create(['status' => 'running', 'trigger' => $trigger, 'created_by' => $by?->id]);
+        $scheduledFor = null;
+        if ($trigger === 'scheduled') {
+            $scheduledFor = now()->tz('Africa/Blantyre')->format('Y-m-d');
+        }
+
+        $backup = Backup::create([
+            'status' => 'running', 
+            'trigger' => $trigger, 
+            'created_by' => $by?->id,
+            'scheduled_for' => $scheduledFor,
+        ]);
 
         // The file is written locally first because an S3 disk has no local
         // path to fopen. It is then streamed to the configured disk, which

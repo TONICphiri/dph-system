@@ -11,7 +11,9 @@ class Backup extends Model
 
     public const FAILED = 'failed';
 
-    protected $fillable = ['filename', 'size_bytes', 'status', 'trigger', 'error', 'created_by'];
+    public const RUNNING = 'running';
+
+    protected $fillable = ['filename', 'size_bytes', 'status', 'trigger', 'error', 'created_by', 'scheduled_for'];
 
     public function createdBy(): BelongsTo
     {

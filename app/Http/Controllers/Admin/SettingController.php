@@ -34,6 +34,7 @@ class SettingController extends Controller
                 'boolean' => ['nullable', 'in:0,1'],
                 'list' => ['required', 'string', 'max:5000'],
                 'email' => ['nullable', 'email', 'max:150'],
+                'backup_time' => ['required', 'regex:/^([01][0-9]|2[0-3]):[0-5][0-9]$/'],
                 default => ['required', 'string', 'max:255'],
             },
         ])->all();

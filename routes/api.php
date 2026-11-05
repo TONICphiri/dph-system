@@ -18,4 +18,5 @@ use Illuminate\Support\Facades\Route;
 Route::middleware('throttle:api')->group(function () {
     Route::get('/cron/reminders', [CronController::class, 'reminders'])->name('cron.reminders');
     Route::get('/cron/maintenance', [CronController::class, 'maintenance'])->name('cron.maintenance');
+    Route::post('/cron/backup', [CronController::class, 'backup'])->name('cron.backup');
 });
