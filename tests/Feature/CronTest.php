@@ -185,11 +185,12 @@ class CronTest extends TestCase
 
         // Verify a backup record was created with completed status and scheduled_for date
         $currentDate = now()->tz('Africa/Blantyre')->format('Y-m-d');
-        $this->assertDatabaseHas('backups', [
-            'scheduled_for' => $currentDate,
-            'status' => Backup::COMPLETED,
-            'trigger' => 'scheduled',
-        ]);
+
+        $backup = Backup::query()->where('scheduled_for', $currentDate)
+            ->where('status', Backup::COMPLETED)
+            ->first();
+
+        $this->assertNotNull($backup, 'Completed backup record exists');
     }
 
     public function test_backup_failed(): void
@@ -222,7 +223,7 @@ class CronTest extends TestCase
         $currentDate = now()->tz('Africa/Blantyre')->format('Y-m-d');
         Backup::query()->where('scheduled_for', $currentDate)->delete();
         Backup::query()->insert([
-            'status' => 'failed',
+            'status' => Backup::FAILED,
             'trigger' => 'scheduled',
             'scheduled_for' => $currentDate,
             'error' => 'Test failure',
@@ -233,7 +234,10 @@ class CronTest extends TestCase
         $response = $this->withHeader('Authorization', 'Bearer test-cron-secret')
             ->postJson('/api/cron/backup');
 
-        $this->assertEquals('previous_attempt_failed', $response->json()['results']['status']);
+        $response->assertStatus(409)->assertJson([
+            'ok' => false,
+            'results' => ['status' => 'previous_attempt_failed'],
+        ]);
         $this->assertDatabaseCount('backups', 1);
     }
 

@@ -78,29 +78,35 @@ class CronController extends Controller
             return $this->result(['status' => 'not_yet'], true);
         }
 
-        $existing = Backup::query()->where('scheduled_for', $currentDate)->first();
+        $backups = app(BackupService::class);
+        $existing = $backups->existingScheduled($currentDate);
 
         if ($existing) {
             return $this->existingStatus($existing);
         }
 
         try {
-            $backup = app(BackupService::class)->run('scheduled', null);
+            $outcome = $backups->runScheduled();
+            $backup = $outcome['backup'];
 
             if ($backup->status === Backup::COMPLETED) {
-                return $this->result(['status' => 'run', 'scheduled_for' => $currentDate], true);
+                return $this->result([
+                    'status' => $outcome['created'] ? 'run' : 'already_run',
+                    'scheduled_for' => $currentDate,
+                ], true);
+            }
+
+            if (! $outcome['created']) {
+                return $this->existingStatus($backup);
             }
 
             return $this->result(['status' => 'failed'], false);
         } catch (\Illuminate\Database\QueryException $e) {
-            $isDuplicate = (int) ($e->errorInfo[1] ?? 0) === 1062;
-            $isScheduledFor = $isDuplicate && str_contains($e->getMessage(), 'backups_scheduled_for_unique');
-
-            if (! $isScheduledFor) {
+            if (! BackupService::isScheduledForDuplicate($e)) {
                 throw $e;
             }
 
-            $existing = Backup::query()->where('scheduled_for', $currentDate)->first();
+            $existing = $backups->existingScheduled($currentDate);
 
             if ($existing) {
                 return $this->existingStatus($existing);
@@ -112,19 +118,16 @@ class CronController extends Controller
 
     private function existingStatus(Backup $existing): JsonResponse
     {
-        // A run killed by the host stays "running" and would block the whole day.
-        if ($existing->status === Backup::RUNNING && $existing->created_at->lt(now()->subMinutes(10))) {
-            $existing->update(['status' => Backup::FAILED, 'error' => 'The backup did not finish in time.']);
-
-            return $this->result(['status' => 'previous_attempt_failed'], false);
-        }
-
         return match ($existing->status) {
             Backup::COMPLETED => $this->result(['status' => 'already_run'], true),
-            Backup::FAILED => $this->result(['status' => 'previous_attempt_failed'], true),
+            Backup::FAILED => $this->result([
+                'status' => 'previous_attempt_failed',
+                'error' => $existing->error ?: 'The previous scheduled backup failed.',
+            ], false, 409),
             default => $this->result(['status' => 'already_running'], true),
         };
     }
+
     private function authorizeCron(Request $request): void
     {
         $secret = (string) config('health_passport.cron_secret');
@@ -139,11 +142,11 @@ class CronController extends Controller
     /**
      * @param  array<string, array{exit_code: int, output: string}>  $results
      */
-    private function result(array $results, bool $ok): JsonResponse
+    private function result(array $results, bool $ok, ?int $failureStatus = null): JsonResponse
     {
         return response()->json([
             'ok' => $ok,
             'results' => $results,
-        ], $ok ? 200 : 500);
+        ], $ok ? 200 : ($failureStatus ?? 500));
     }
 }

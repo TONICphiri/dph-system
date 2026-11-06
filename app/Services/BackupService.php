@@ -6,9 +6,9 @@ use App\Enums\RoleName;
 use App\Models\Backup;
 use App\Models\User;
 use App\Notifications\BackupNotification;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
@@ -34,22 +34,60 @@ class BackupService
 
     public function run(string $trigger, ?User $by = null): Backup
     {
+        return $this->runWithOutcome($trigger, $by)['backup'];
+    }
+
+    /**
+     * Run the scheduled path and report whether this call created the record.
+     *
+     * @return array{backup: Backup, created: bool}
+     */
+    public function runScheduled(): array
+    {
+        return $this->runWithOutcome('scheduled', null);
+    }
+
+    /**
+     * @return array{backup: Backup, created: bool}
+     */
+    private function runWithOutcome(string $trigger, ?User $by = null): array
+    {
+        $scheduledFor = null;
+        if ($trigger === 'scheduled') {
+            $scheduledFor = now()->tz('Africa/Blantyre')->format('Y-m-d');
+
+            $existing = $this->existingScheduled($scheduledFor);
+
+            if ($existing) {
+                return ['backup' => $existing, 'created' => false];
+            }
+        }
+
         $disk = Storage::disk(config('health_passport.backup.disk'));
         $directory = config('health_passport.backup.directory');
         $filename = 'dhp-'.now()->format('Ymd-His').'.dhpbak';
         $path = "{$directory}/{$filename}";
 
-        $scheduledFor = null;
-        if ($trigger === 'scheduled') {
-            $scheduledFor = now()->tz('Africa/Blantyre')->format('Y-m-d');
-        }
+        try {
+            $backup = Backup::create([
+                'status' => 'running',
+                'trigger' => $trigger,
+                'created_by' => $by?->id,
+                'scheduled_for' => $scheduledFor,
+            ]);
+        } catch (QueryException $exception) {
+            if ($scheduledFor === null || ! self::isScheduledForDuplicate($exception)) {
+                throw $exception;
+            }
 
-        $backup = Backup::create([
-            'status' => 'running', 
-            'trigger' => $trigger, 
-            'created_by' => $by?->id,
-            'scheduled_for' => $scheduledFor,
-        ]);
+            $existing = $this->existingScheduled($scheduledFor);
+
+            if ($existing) {
+                return ['backup' => $existing, 'created' => false];
+            }
+
+            throw $exception;
+        }
 
         // The file is written locally first because an S3 disk has no local
         // path to fopen. It is then streamed to the configured disk, which
@@ -71,18 +109,47 @@ class BackupService
             }
 
             try {
-                $disk->writeStream($path, $handle);
+                $writeResult = $disk->writeStream($path, $handle);
             } finally {
                 fclose($handle);
             }
 
+            // Treat a false result from writeStream as upload failure
+            if ($writeResult === false) {
+                throw new RuntimeException('Cloudflare R2 upload failed: writeStream returned false');
+            }
+
+            // Verify the remote object exists and has the correct size
+            if (! $disk->exists($path)) {
+                throw new RuntimeException('Cloudflare R2 upload failed: remote object not found');
+            }
+
+            $remoteSize = $disk->size($path);
+            $tempSize = filesize($temporary);
+            if ($tempSize === false) {
+                throw new RuntimeException('Cloudflare R2 upload failed: could not determine temporary file size');
+            }
+            if ($remoteSize !== $tempSize) {
+                throw new RuntimeException(
+                    'Cloudflare R2 upload failed: size mismatch (remote=' . $remoteSize . ' temp=' . $tempSize . ')'
+                );
+            }
+
             $backup->update([
                 'filename' => $filename,
-                'size_bytes' => $disk->size($path),
+                'size_bytes' => $remoteSize,
                 'status' => Backup::COMPLETED,
             ]);
 
-            $this->removeExpired();
+            // Retention cleanup runs only after a successful backup
+            try {
+                $this->removeExpired();
+            } catch (Throwable $e) {
+                // A retention-cleanup failure must never change a successfully
+                // completed backup to FAILED or delete its newly uploaded file.
+                // Log and continue – the backup is still valid.
+                report($e);
+            }
         } catch (Throwable $exception) {
             report($exception);
 
@@ -101,7 +168,58 @@ class BackupService
 
         $this->notifyAdministrators($backup->fresh());
 
-        return $backup->fresh();
+        return ['backup' => $backup->fresh(), 'created' => true];
+    }
+
+    /**
+     * Return today's scheduled backup, marking an abandoned run failed once.
+     */
+    public function existingScheduled(string $scheduledFor): ?Backup
+    {
+        $existing = Backup::query()->where('scheduled_for', $scheduledFor)->first();
+
+        if (! $existing || $existing->status !== Backup::RUNNING
+            || ! $existing->created_at
+            || ! $existing->created_at->lt(now()->subMinutes(10))) {
+            return $existing;
+        }
+
+        $updated = Backup::query()
+            ->whereKey($existing->id)
+            ->where('status', Backup::RUNNING)
+            ->where('created_at', '<', now()->subMinutes(10))
+            ->update([
+                'status' => Backup::FAILED,
+                'error' => 'The scheduled backup did not finish within 10 minutes.',
+            ]);
+
+        if ($updated > 0) {
+            $existing->refresh();
+            $this->notifyAdministrators($existing);
+
+            return $existing;
+        }
+
+        return Backup::query()->whereKey($existing->id)->first();
+    }
+
+    public static function isScheduledForDuplicate(QueryException $exception): bool
+    {
+        $message = strtolower($exception->getMessage());
+        $sqlState = (string) ($exception->errorInfo[0] ?? '');
+        $driverCode = (int) ($exception->errorInfo[1] ?? 0);
+
+        if ($driverCode === 1062 && str_contains($message, 'backups_scheduled_for_unique')) {
+            return true;
+        }
+
+        if ($sqlState === '23505' && str_contains($message, 'backups_scheduled_for_unique')) {
+            return true;
+        }
+
+        return $sqlState === '23000'
+            && $driverCode === 19
+            && str_contains($message, 'unique constraint failed: backups.scheduled_for');
     }
 
     /**
@@ -309,10 +427,18 @@ class BackupService
     {
         try {
             $administrators = User::query()->active()->role(RoleName::SystemAdmin->value)->get();
-
-            Notification::send($administrators, new BackupNotification($backup));
         } catch (Throwable $exception) {
             report($exception);
+
+            return;
+        }
+
+        foreach ($administrators as $administrator) {
+            try {
+                $administrator->notify(new BackupNotification($backup));
+            } catch (Throwable $exception) {
+                report($exception);
+            }
         }
     }
 }

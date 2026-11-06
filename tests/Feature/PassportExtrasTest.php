@@ -328,35 +328,33 @@ class PassportExtrasTest extends TestCase
     public function test_previous_failed_backup_prevents_same_day_retry(): void
     {
         config(['health_passport.cron_secret' => 'test-cron-secret']);
+        Carbon::setTestNow(Carbon::now('Africa/Blantyre')->setTime(3, 0));
 
-        $admin = $this->admin();
-
-        $existing = Backup::query()
-            ->where('scheduled_for', now()->tz('Africa/Blantyre')->format('Y-m-d'))
-            ->where('status', Backup::FAILED)
-            ->first();
-
-        if (! $existing) {
+        try {
+            $admin = $this->admin();
             $existing = Backup::create([
                 'status' => Backup::FAILED,
                 'trigger' => 'scheduled',
                 'scheduled_for' => now()->tz('Africa/Blantyre')->format('Y-m-d'),
                 'error' => 'Test backup failure for duplicate-key handling',
             ]);
-        }
+            $backupCount = Backup::query()->count();
 
         $response = $this->withHeader('Authorization', 'Bearer test-cron-secret')
             ->actingAs($admin)
             ->postJson('/api/cron/backup');
 
-        $response->assertStatus(200);
-        $response->assertJson(['ok' => true, 'results' => ['status' => 'previous_attempt_failed']]);
+            $response->assertStatus(409);
+            $response->assertJson(['ok' => false, 'results' => ['status' => 'previous_attempt_failed']]);
 
-        $this->assertEquals(1, Backup::query()->count(), 'No new backup should be created');
+            $this->assertSame($backupCount, Backup::query()->count(), 'No new backup should be created');
+            $this->assertSame(Backup::FAILED, $existing->fresh()->status, 'The original backup remains failed');
 
-        $this->assertNotNull($existing->fresh()->scheduled_for, 'scheduled_for must be retained');
+            $this->assertNotNull($existing->fresh()->scheduled_for, 'scheduled_for must be retained');
 
-        $existing->delete();
+        } finally {
+            Carbon::setTestNow();
+        }
     }
 
     protected function tearDown(): void
