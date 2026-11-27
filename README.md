@@ -6,6 +6,7 @@ It is not a hospital management system or a patient record system. It has no war
 
 ## Contents
 
+- [Complete user manual](USER_MANUAL.md)
 - Roles
 - How a visit works
 - Running on a computer with XAMPP
